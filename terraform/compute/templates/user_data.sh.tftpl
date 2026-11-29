@@ -7,6 +7,8 @@
 #   - Antes de arrancar la app se espera a que el secreto sea legible. Si no,
 #     config.js caería en sus valores por defecto (MySQL en localhost) y la
 #     instancia parecería sana pero sin base de datos.
+#   - Crea la tabla students en RDS si no existe (la app no la crea y sin ella
+#     el CRUD falla). Es idempotente y no toca los datos existentes.
 # Este script NUNCA recibe usuarios ni contraseñas.
 # Log: /var/log/cloud-init-output.log · journalctl -u xyz-app
 # =============================================================================
@@ -56,6 +58,41 @@ const deadline = Date.now() + 60 * 1000;
 })();
 JS
 
+# --- Esquema de la base --------------------------------------------------------
+# La app no crea tablas: en RDS la base STUDENTS nace vacía (prod no tiene POC
+# que migrar). Crea students con el mismo esquema que la POC; si ya existe no
+# hace nada. Sale con 1 si no llega a RDS y systemd lo reintenta.
+cat > /opt/xyz-app/ensure-schema.js <<'JS'
+const AWS = require("aws-sdk");
+const mysql = require("mysql2");
+const client = new AWS.SecretsManager({ region: process.env.SECRET_REGION });
+const fail = (msg) => { console.error("No se pudo preparar la tabla students: " + msg); process.exit(1); };
+client.getSecretValue({ SecretId: process.env.SECRET_NAME }, (err, data) => {
+  if (err) return fail(err.message);
+  const s = JSON.parse(data.SecretString || "{}");
+  const conn = mysql.createConnection({
+    host: s.host, user: s.user, password: s.password, database: s.db, connectTimeout: 10000
+  });
+  conn.on("error", (e) => fail(e.message));
+  conn.query(
+    "CREATE TABLE IF NOT EXISTS students(" +
+    " id INT NOT NULL AUTO_INCREMENT," +
+    " name VARCHAR(255) NOT NULL," +
+    " address VARCHAR(255) NOT NULL," +
+    " city VARCHAR(255) NOT NULL," +
+    " state VARCHAR(255) NOT NULL," +
+    " email VARCHAR(255) NOT NULL," +
+    " phone VARCHAR(100) NOT NULL," +
+    " PRIMARY KEY ( id ))",
+    (e) => {
+      if (e) return fail(e.message);
+      console.log("Tabla students lista");
+      conn.end(() => process.exit(0));
+    }
+  );
+});
+JS
+
 # --- Servicio systemd ----------------------------------------------------------
 id nodeapp >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin nodeapp
 
@@ -74,7 +111,10 @@ Environment=NODE_PATH=$APP_DIR/node_modules
 Environment=SECRET_NAME=${secret_name}
 Environment=SECRET_REGION=${region}
 ExecStartPre=/usr/bin/node /opt/xyz-app/wait-for-secret.js
+ExecStartPre=/usr/bin/node /opt/xyz-app/ensure-schema.js
 ExecStart=/usr/bin/node index.js
+# Margen para los dos ExecStartPre (espera del secreto ~60 s + conexión a RDS).
+TimeoutStartSec=180
 Restart=always
 RestartSec=10
 AmbientCapabilities=CAP_NET_BIND_SERVICE
