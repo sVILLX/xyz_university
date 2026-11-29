@@ -95,6 +95,7 @@ Revisamos `code.zip`. Estos detalles condicionan la infraestructura:
 | La configuración se lee **solo al arrancar** | Si el secreto cambia, hay que reiniciar las instancias (`instance refresh` o terminar instancias) |
 | `/students` abre una **conexión nueva a MySQL por petición** y no la cierra | El *health check* usa `/`, que no toca la base. La prueba de carga también usa `/` para no agotar las conexiones de `db.t3.micro` |
 | Escucha en `APP_PORT` (80) | El servicio corre como usuario sin privilegios con `CAP_NET_BIND_SERVICE` |
+| Todos los archivos de `code.zip` vienen con permisos **`0600`** (solo `root`) | Tras descomprimir, el `user_data` da lectura a `nodeapp` (`chmod -R u+rwX,go+rX,go-w /opt/xyz-app`). Sin esto la app no arranca: `EACCES` al abrir `index.js` |
 
 ---
 

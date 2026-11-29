@@ -84,6 +84,11 @@ run "poc_user_data_instala_mysql_local" {
     condition     = !strcontains(aws_instance.poc[0].user_data, "bind-address = 0.0.0.0")
     error_message = "MySQL de la POC no debe escuchar en todas las interfaces."
   }
+
+  assert {
+    condition     = strcontains(aws_instance.poc[0].user_data, "chmod -R u+rwX,go+rX,go-w /opt/xyz-app")
+    error_message = "code.zip trae archivos 0600: el user_data debe dar lectura a nodeapp."
+  }
 }
 
 run "poc_requiere_poc_sg" {

@@ -27,6 +27,10 @@ wget --tries=10 --retry-connrefused --waitretry=10 -q -O /opt/xyz-app/code.zip "
 unzip -q -o /opt/xyz-app/code.zip -d /opt/xyz-app -x "resources/codebase_partner/node_modules/*"
 cd "$APP_DIR"
 npm install --no-audit --no-fund aws-sdk@2
+# code.zip trae todos sus archivos con permisos 0600 (solo root). La app corre
+# como nodeapp, así que se le da lectura (y paso por los directorios) sin
+# permiso de escritura.
+chmod -R u+rwX,go+rX,go-w /opt/xyz-app
 
 # --- MySQL local ---------------------------------------------------------------
 # La app, cuando no encuentra el secreto, usa valores fijos en config.js:
