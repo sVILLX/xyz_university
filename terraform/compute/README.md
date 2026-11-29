@@ -180,9 +180,30 @@ sequenceDiagram
 3. Ya en la POC, ejecuta la versión adaptada de Script-3. El *dump* se hace localmente en lugar de desde Cloud9:
    ```bash
    sudo mysqldump --databases STUDENTS --no-tablespaces > data.sql
-   mysql -h <db_endpoint> -u nodeapp -p STUDENTS < data.sql
    ```
+   La contraseña de RDS la genera Terraform y solo está en `Mydbsecret`. La POC no tiene AWS CLI, pero sí el SDK de la app y `LabInstanceProfile`. Este bloque lee el secreto y deja el host y la contraseña en variables de entorno, sin mostrarla en pantalla:
+   ```bash
+   cd /opt/xyz-app/resources/codebase_partner
+   eval "$(node -e '
+   const AWS = require("aws-sdk");
+   new AWS.SecretsManager({ region: "us-east-1" }).getSecretValue({ SecretId: "Mydbsecret" }, (e, d) => {
+     if (e) { console.error(e.message); process.exit(1); }
+     const s = JSON.parse(d.SecretString);
+     console.log("export DB_HOST=" + s.host + " MYSQL_PWD=" + s.password);
+   });')"
+   cd ~
+   echo "$DB_HOST"
+   ```
+   Si `echo` muestra el endpoint de RDS, carga el dump. `mysql` toma la contraseña de `MYSQL_PWD`:
+   ```bash
+   mysql -h "$DB_HOST" -u nodeapp STUDENTS < data.sql
+   unset MYSQL_PWD
+   ```
+   <sub>Alternativa sin comandos: consola de AWS → Secrets Manager → `Mydbsecret` → *Retrieve secret value*, y usar `mysql -h <host> -u nodeapp -p STUDENTS < data.sql`.</sub>
 4. Verifica los registros en `http://<alb_dns_name>/students` y desactiva la POC: `enable_poc = false`.
+
+> [!WARNING]
+> El dump trae `DROP TABLE IF EXISTS students`: **reemplaza** la tabla de RDS. La tabla vacía que crea el App Server no estorba, pero cualquier registro que se haya agregado por el ALB **antes** de migrar se pierde. Migra antes de usar la app desde el ALB.
 
 > [!WARNING]
 > La POC tiene `LabInstanceProfile`. Si **se reinicia** cuando `Mydbsecret` ya existe, la app se conectará a RDS en lugar de a su MySQL local. Los datos locales no se pierden; basta con no reiniciarla hasta migrar.
