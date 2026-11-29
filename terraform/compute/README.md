@@ -93,6 +93,7 @@ Revisamos `code.zip`. Estos detalles condicionan la infraestructura:
 | `config.js` lee el secreto **`Mydbsecret`** en **`us-east-1`**, ambos fijos | `secret_name` y `region` solo aceptan esos valores (validación). El módulo `database` debe crear el secreto con ese nombre y las llaves `user`, `password`, `host`, `db` |
 | Si no encuentra el secreto, usa `localhost` / `nodeapp` / `student12` / `STUDENTS` | La POC funciona sin secreto con MySQL local. En el App Server, el `user_data` **espera a que el secreto exista** antes de arrancar la app; si no, la instancia parecería sana pero sin base de datos |
 | La configuración se lee **solo al arrancar** | Si el secreto cambia, hay que reiniciar las instancias (`instance refresh` o terminar instancias) |
+| La app **no crea tablas**: espera que `students` ya exista | En RDS la base `STUDENTS` nace vacía y prod no tiene POC que migrar. El App Server crea la tabla con el mismo esquema que la POC (`CREATE TABLE IF NOT EXISTS`) antes de arrancar la app. Sin ella, `/` responde `200` (el *health check* pasa) pero `/students` muestra la página de error |
 | `/students` abre una **conexión nueva a MySQL por petición** y no la cierra | El *health check* usa `/`, que no toca la base. La prueba de carga también usa `/` para no agotar las conexiones de `db.t3.micro` |
 | Escucha en `APP_PORT` (80) | El servicio corre como usuario sin privilegios con `CAP_NET_BIND_SERVICE` |
 | Todos los archivos de `code.zip` vienen con permisos **`0600`** (solo `root`) | Tras descomprimir, el `user_data` da lectura a `nodeapp` (`chmod -R u+rwX,go+rX,go-w /opt/xyz-app`). Sin esto la app no arranca: `EACCES` al abrir `index.js` |
@@ -105,7 +106,7 @@ Las instancias no se configuran a mano. Las plantillas de `templates/` se rellen
 
 | Plantilla | Quién la usa | Qué hace |
 |---|---|---|
-| [`user_data.sh.tftpl`](templates/user_data.sh.tftpl) | Launch Template (App Server) | Instala Node.js, descarga la app, **espera el secreto** y arranca `xyz-app` |
+| [`user_data.sh.tftpl`](templates/user_data.sh.tftpl) | Launch Template (App Server) | Instala Node.js, descarga la app, **espera el secreto**, **crea la tabla `students` si no existe** y arranca `xyz-app` |
 | [`poc_user_data.sh.tftpl`](templates/poc_user_data.sh.tftpl) | EC2 POC | Lo mismo más MySQL local (solo en `127.0.0.1`) con la base `STUDENTS` |
 | [`load_tester_user_data.sh.tftpl`](templates/load_tester_user_data.sh.tftpl) | Generador de carga | Instala `loadtest@5.2.0`, espera a que el ALB responda `200` y corre la prueba |
 
@@ -116,6 +117,7 @@ sequenceDiagram
     participant EC2 as 🖥 Nueva EC2
     participant NAT as 🔀 NAT
     participant SM as 🔐 Secrets Manager
+    participant DB as 🗄 RDS MySQL
     participant TG as 🎯 Target Group
 
     ASG->>EC2: Lanza desde el Launch Template
@@ -125,6 +127,7 @@ sequenceDiagram
     loop Hasta que el secreto exista
         EC2->>SM: GetSecretValue(Mydbsecret)
     end
+    EC2->>DB: CREATE TABLE IF NOT EXISTS students
     EC2->>EC2: Arranca la app en :80
     TG->>EC2: GET /
     EC2-->>TG: 200 OK
@@ -145,7 +148,7 @@ sequenceDiagram
 > El `user_data` del App Server **nunca** recibe usuarios ni contraseñas. La app obtiene las credenciales de Secrets Manager en tiempo de ejecución, usando el rol de la instancia.
 
 > [!TIP]
-> Si una instancia nunca queda sana, entra por *EC2 Instance Connect* o revisa *Get system log* y busca en `/var/log/cloud-init-output.log` y `journalctl -u xyz-app`. `Esperando el secreto` significa que falta el secreto o la salida por el NAT. Si `apt` no avanza, revisa el ruteo (módulo `networking`).
+> Si una instancia nunca queda sana, entra por *EC2 Instance Connect* o revisa *Get system log* y busca en `/var/log/cloud-init-output.log` y `journalctl -u xyz-app`. `Esperando el secreto` significa que falta el secreto o la salida por el NAT. `No se pudo preparar la tabla students` significa que la instancia no llega a RDS (revisa `app-sg → db-sg :3306`) o que el secreto tiene datos incorrectos; systemd lo reintenta cada 10 s. Si `apt` no avanza, revisa el ruteo (módulo `networking`).
 
 ---
 
