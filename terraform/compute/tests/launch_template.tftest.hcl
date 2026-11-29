@@ -84,6 +84,27 @@ run "user_data_lee_el_secreto_sin_credenciales" {
   }
 }
 
+run "user_data_crea_la_tabla_students" {
+  command = plan
+
+  assert {
+    condition     = strcontains(base64decode(aws_launch_template.app.user_data), "CREATE TABLE IF NOT EXISTS students(")
+    error_message = "El App Server debe crear la tabla students si no existe (la app no la crea)."
+  }
+
+  assert {
+    condition = (
+      strcontains(base64decode(aws_launch_template.app.user_data), "ExecStartPre=/usr/bin/node /opt/xyz-app/wait-for-secret.js\nExecStartPre=/usr/bin/node /opt/xyz-app/ensure-schema.js\nExecStart=/usr/bin/node index.js")
+    )
+    error_message = "Orden de arranque: esperar el secreto, preparar la tabla y luego la app."
+  }
+
+  assert {
+    condition     = !strcontains(base64decode(aws_launch_template.app.user_data), "DROP TABLE")
+    error_message = "El App Server nunca debe borrar la tabla."
+  }
+}
+
 run "prod_con_t3_small" {
   command = plan
 
