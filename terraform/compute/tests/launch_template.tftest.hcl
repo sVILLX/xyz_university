@@ -77,6 +77,11 @@ run "user_data_lee_el_secreto_sin_credenciales" {
     condition     = !strcontains(base64decode(aws_launch_template.app.user_data), "mysql-server")
     error_message = "El App Server no debe instalar MySQL local."
   }
+
+  assert {
+    condition     = strcontains(base64decode(aws_launch_template.app.user_data), "chmod -R u+rwX,go+rX,go-w /opt/xyz-app")
+    error_message = "code.zip trae archivos 0600: el user_data debe dar lectura a nodeapp."
+  }
 }
 
 run "prod_con_t3_small" {
