@@ -114,6 +114,7 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_app" {
 # =============================================================================
 
 resource "aws_vpc_security_group_ingress_rule" "app_from_alb" {
+  #checkov:skip=CKV_AWS_260:Falso positivo: el origen es alb-sg (referenced_security_group_id), no 0.0.0.0/0
   security_group_id            = aws_security_group.app.id
   description                  = "Puerto de la app solo desde alb-sg"
   referenced_security_group_id = aws_security_group.alb.id
@@ -297,6 +298,72 @@ resource "aws_vpc_security_group_egress_rule" "poc_to_db" {
 
   tags = {
     Name = "${local.name_prefix}-poc-out-db"
+  }
+}
+
+# =============================================================================
+# load-tester-sg (solo con enable_load_tester)
+# El generador vive en public 1 con IP pública y llega al ALB por su DNS
+# público, como un usuario real: alb-sg ya acepta 80 desde internet, así que
+# no hace falta ninguna regla nueva en la cadena principal.
+# =============================================================================
+
+resource "aws_security_group" "load_tester" {
+  #checkov:skip=CKV2_AWS_5:Se asocia a la EC2 generadora de carga en el módulo compute (load_tester_sg_id)
+  count = var.enable_load_tester ? 1 : 0
+
+  name        = "${local.name_prefix}-load-tester-sg"
+  description = "Generador de carga de la Fase 4: salida HTTP/HTTPS y SSH opcional"
+  vpc_id      = var.vpc_id
+
+  tags = {
+    Name = "${local.name_prefix}-load-tester-sg"
+  }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "load_tester_ssh" {
+  for_each = var.enable_load_tester ? toset(var.load_tester_ssh_cidrs) : toset([])
+
+  security_group_id = aws_security_group.load_tester[0].id
+  description       = "SSH para repetir la prueba desde ${each.value}"
+  cidr_ipv4         = each.value
+  ip_protocol       = "tcp"
+  from_port         = 22
+  to_port           = 22
+
+  tags = {
+    Name = "${local.name_prefix}-load-tester-in-ssh"
+  }
+}
+
+# 80: apt y la prueba contra el ALB · 443: npm (loadtest).
+resource "aws_vpc_security_group_egress_rule" "load_tester_http_out" {
+  count = var.enable_load_tester ? 1 : 0
+
+  security_group_id = aws_security_group.load_tester[0].id
+  description       = "HTTP saliente (apt y peticiones al ALB)"
+  cidr_ipv4         = local.any_ipv4
+  ip_protocol       = "tcp"
+  from_port         = 80
+  to_port           = 80
+
+  tags = {
+    Name = "${local.name_prefix}-load-tester-out-http"
+  }
+}
+
+resource "aws_vpc_security_group_egress_rule" "load_tester_https_out" {
+  count = var.enable_load_tester ? 1 : 0
+
+  security_group_id = aws_security_group.load_tester[0].id
+  description       = "HTTPS saliente (npm)"
+  cidr_ipv4         = local.any_ipv4
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+
+  tags = {
+    Name = "${local.name_prefix}-load-tester-out-https"
   }
 }
 

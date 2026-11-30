@@ -69,6 +69,27 @@ variable "poc_ssh_cidrs" {
 }
 
 # =============================================================================
+# Generador de carga (Fase 4, reemplaza a Cloud9)
+# =============================================================================
+
+variable "enable_load_tester" {
+  description = "Crea load-tester-sg. Debe tener el mismo valor que enable_load_tester de compute. Desactivar al terminar la prueba de carga."
+  type        = bool
+  default     = false
+}
+
+variable "load_tester_ssh_cidrs" {
+  description = "CIDRs (IPv4) que pueden entrar por SSH (22) al generador de carga para repetir la prueba (key pair vockey de compute). [] = sin SSH."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for c in var.load_tester_ssh_cidrs : can(cidrhost(c, 0)) && c != "0.0.0.0/0"])
+    error_message = "load_tester_ssh_cidrs debe contener CIDRs IPv4 válidos y nunca 0.0.0.0/0 (usa tu IP/32)."
+  }
+}
+
+# =============================================================================
 # Identidad (AWS Academy: solo lectura, no se pueden crear roles)
 # =============================================================================
 
