@@ -1,0 +1,18 @@
+# Configuración de Checkov para el CI (checkov --config-file .checkov.yaml).
+# Las excepciones van en el código con #checkov:skip=<ID>:<motivo>. Aquí solo
+# quedan las que aparecen al escanear desde la raíz y no en el módulo solo.
+directory:
+  - terraform
+framework:
+  - terraform
+compact: true
+quiet: true
+skip-download: true
+skip-path:
+  - terraform/.*/tests
+  - terraform/tests
+skip-check:
+  # Performance Insights en RDS: fuera de alcance de la POC (el SPECS pide
+  # no activar monitoreo extra de la base y cuida el presupuesto del lab). Mover a un #checkov:skip en
+  # database/main.tf cuando lo revise su responsable.
+  - CKV_AWS_353
