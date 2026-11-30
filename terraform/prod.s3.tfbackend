@@ -1,0 +1,5 @@
+# Estado de prod. El bucket se pasa aparte: -backend-config="bucket=xyz-university-tfstate-<account_id>"
+key          = "prod/terraform.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true
