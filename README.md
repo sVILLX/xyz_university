@@ -178,18 +178,24 @@ Los dos ambientes usan **el mismo código** y solo cambian los **valores** y el 
 
 ```bash
 cd terraform
+BUCKET="xyz-university-tfstate-$(aws sts get-caller-identity --query Account --output text)"
 
 # dev
-terraform init  -backend-config=dev.s3.tfbackend -reconfigure
+terraform init  -backend-config=dev.s3.tfbackend -backend-config="bucket=$BUCKET" -reconfigure
 terraform plan  -var-file=dev.tfvars
 
 # prod
-terraform init  -backend-config=prod.s3.tfbackend -reconfigure
+terraform init  -backend-config=prod.s3.tfbackend -backend-config="bucket=$BUCKET" -reconfigure
 terraform plan  -var-file=prod.tfvars
 ```
 
+<sub>El bucket no va en los `.tfbackend` porque su nombre incluye el ID de la cuenta y el repo es público; el pipeline lo calcula igual.</sub>
+
 > [!IMPORTANT]
 > Cada ambiente tiene **su propio archivo de estado** (`dev/terraform.tfstate` y `prod/terraform.tfstate`). Un `apply` en dev nunca puede tocar prod. Por eso nunca se usa `-var-file=prod.tfvars` con el backend de dev ni al revés: el pipeline se encarga de combinarlos bien.
+
+> [!CAUTION]
+> **dev y prod no pueden existir al mismo tiempo.** Los dos viven en la misma cuenta del Learner Lab y la app solo lee el secreto `Mydbsecret` (nombre fijo en su código), así que el segundo ambiente chocaría con el secreto del primero. `cd.yml` lo revisa antes del `apply` y falla con un mensaje claro: destruye un ambiente con `destroy.yml` antes de desplegar el otro.
 
 | Variable | 🟢 dev | 🔴 prod | Por qué |
 |---|---|---|---|
@@ -228,10 +234,13 @@ terraform plan  -var-file=prod.tfvars
 
 El Learner Lab entrega **credenciales temporales** y no permite crear roles ni usar OIDC, así que:
 
-1. Las credenciales se guardan como **secrets de cada environment** de GitHub (`dev` y `prod`):
-   `AWS_ACCESS_KEY_ID` · `AWS_SECRET_ACCESS_KEY` · `AWS_SESSION_TOKEN`
-2. Se **actualizan al iniciar cada sesión** del lab, antes de hacer merge.
+1. Las credenciales se guardan como **secrets** de GitHub: `AWS_ACCESS_KEY_ID` · `AWS_SECRET_ACCESS_KEY` · `AWS_SESSION_TOKEN` (los valores de *AWS Details* del lab).
+   - Los jobs de `apply` y `destroy` corren dentro de su environment (`dev` / `prod`) y leen los secrets de ese environment; si no existen, usan los del repositorio.
+   - El `plan` de los PR corre **sin environment** (los environments solo aceptan las ramas `dev` y `main`, no `refs/pull/*`), así que necesita los secrets **del repositorio**.
+   - Como dev y prod usan la misma cuenta, lo más simple es guardar los 3 secrets **una sola vez a nivel repositorio**: así se actualizan en un solo lugar cada sesión.
+2. Se **actualizan al iniciar cada sesión** del lab, antes de hacer merge. Si vencieron, el workflow falla con el aviso *Credenciales vencidas*; se actualizan y se relanza (CD tiene *Run workflow*).
 3. Las instancias usan el **`LabInstanceProfile`** existente (Terraform lo **lee**, no lo crea).
+4. **prod** requiere la aprobación manual de Santiago en el environment antes de cada `apply` o `destroy`.
 
 > [!WARNING]
 > Si se excede el presupuesto del lab, **la cuenta se desactiva y se pierde todo**. El NAT, el ALB, RDS y el VPC endpoint cobran por hora aunque nadie use la app. **Corre `destroy.yml` sobre dev al terminar cada sesión.**
@@ -320,12 +329,13 @@ gitGraph
 El bucket S3 del estado se crea **una sola vez por cuenta** desde `terraform/bootstrap/`:
 
 ```bash
+# Con las credenciales del lab en la terminal (AWS Details → AWS CLI)
 cd terraform/bootstrap
 terraform init
 terraform apply
 ```
 
-Después se coloca el nombre del bucket en `dev.s3.tfbackend` y `prod.s3.tfbackend`. El bloqueo del estado usa `use_lockfile = true` (nativo de S3), sin DynamoDB.
+Crea `xyz-university-tfstate-<account_id>` (versionado, cifrado, sin acceso público, solo TLS y con `prevent_destroy`). El pipeline calcula ese mismo nombre con `aws sts get-caller-identity`, así que **no hay que copiarlo a ningún archivo**. El bloqueo del estado usa `use_lockfile = true` (nativo de S3), sin DynamoDB. El estado del bootstrap es local y no se sube: guárdalo o anota el nombre del bucket.
 
 ---
 
@@ -335,9 +345,9 @@ Las fases siguen el [`SPECS.md`](SPECS.md).
 
 - [ ] **Fase 0 · Base**
   - [x] Estructura del repositorio
-  - [ ] Contratos entre módulos (`variables.tf` / `outputs.tf`)
-  - [ ] Bootstrap del estado remoto
-  - [ ] Workflow de CI
+  - [x] Contratos entre módulos (`variables.tf` / `outputs.tf`)
+  - [x] Bootstrap del estado remoto (código; falta aplicarlo una vez)
+  - [x] Workflow de CI
 - [ ] **Fase 1 · Diseño y costos**
   - [x] Diagrama de arquitectura
   - [ ] Estimación con AWS Pricing Calculator (12 meses, us-east-1)
@@ -354,7 +364,7 @@ Las fases siguen el [`SPECS.md`](SPECS.md).
 - [ ] **Fase 4 · Alta disponibilidad y escalabilidad**
   - [ ] Application Load Balancer
   - [ ] Launch Template + Auto Scaling Group
-  - [ ] Workflow de CD + smoke test
+  - [x] Workflow de CD + smoke test
   - [ ] Prueba de carga con evidencia de escalado
   - [ ] Prueba de alta disponibilidad (terminar una instancia)
 
