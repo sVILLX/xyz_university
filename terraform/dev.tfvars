@@ -12,8 +12,8 @@ enable_secrets_endpoint = false # el endpoint cobra por hora; dev lee el secreto
 instance_type = "t3.micro"
 asg_min       = 1
 asg_desired   = 1
-asg_max       = 2
-cpu_target    = 70
+asg_max       = 4  # temporal para la demo de escalado (antes 2)
+cpu_target    = 60 # temporal para la demo: escala antes (antes 70)
 
 # database
 db_instance_class        = "db.t3.micro"
