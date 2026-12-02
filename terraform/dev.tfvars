@@ -13,7 +13,7 @@ instance_type = "t3.micro"
 asg_min       = 1
 asg_desired   = 1
 asg_max       = 4  # temporal para la demo de escalado (antes 2)
-cpu_target    = 60 # temporal para la demo: escala antes (antes 70)
+cpu_target    = 40 # temporal para la demo: escala antes (antes 70)
 
 # database
 db_instance_class        = "db.t3.micro"
