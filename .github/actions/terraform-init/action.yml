@@ -1,0 +1,83 @@
+name: Terraform init (AWS Academy)
+description: >
+  Configura las credenciales temporales del Learner Lab, verifica que sigan
+  vigentes y que exista el bucket del estado, y corre terraform init con el
+  backend del ambiente.
+
+inputs:
+  environment:
+    description: dev o prod (elige el .s3.tfbackend).
+    required: true
+  aws-access-key-id:
+    required: true
+  aws-secret-access-key:
+    required: true
+  aws-session-token:
+    required: true
+  aws-region:
+    required: false
+    default: us-east-1
+  terraform-version:
+    required: false
+    default: "1.14.7"
+
+outputs:
+  account-id:
+    description: ID de la cuenta (enmascarado en los logs).
+    value: ${{ steps.check.outputs.account-id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Verifica que existan las credenciales
+      shell: bash
+      env:
+        KEY: ${{ inputs.aws-access-key-id }}
+      run: |
+        if [ -z "$KEY" ]; then
+          echo "::error title=Faltan credenciales::No hay AWS_ACCESS_KEY_ID. Crea AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY y AWS_SESSION_TOKEN con los valores de 'AWS Details' del Learner Lab."
+          exit 1
+        fi
+
+    - uses: aws-actions/configure-aws-credentials@v6
+      with:
+        aws-access-key-id: ${{ inputs.aws-access-key-id }}
+        aws-secret-access-key: ${{ inputs.aws-secret-access-key }}
+        aws-session-token: ${{ inputs.aws-session-token }}
+        aws-region: ${{ inputs.aws-region }}
+        mask-aws-account-id: true
+
+    - name: Verifica credenciales vigentes y bucket del estado
+      id: check
+      shell: bash
+      run: |
+        if ! account_id=$(aws sts get-caller-identity --query Account --output text 2>/tmp/sts.err); then
+          cat /tmp/sts.err
+          echo "::error title=Credenciales vencidas::Las credenciales del Learner Lab expiraron. Inicia el lab, copia las nuevas de 'AWS Details' a los secrets AWS_* y vuelve a correr el workflow."
+          exit 1
+        fi
+        echo "::add-mask::$account_id"
+        bucket="xyz-university-tfstate-${account_id}"
+        echo "::add-mask::$bucket"
+        if ! aws s3api head-bucket --bucket "$bucket" 2>/dev/null; then
+          echo "::error title=Sin bucket del estado::No existe el bucket del estado. Aplica terraform/bootstrap una vez (ver README, 'Primera vez: estado remoto')."
+          exit 1
+        fi
+        echo "account-id=$account_id" >> "$GITHUB_OUTPUT"
+        echo "TF_STATE_BUCKET=$bucket" >> "$GITHUB_ENV"
+
+    - uses: hashicorp/setup-terraform@v4
+      with:
+        terraform_version: ${{ inputs.terraform-version }}
+        terraform_wrapper: false
+
+    - name: terraform init (${{ inputs.environment }})
+      shell: bash
+      working-directory: terraform
+      env:
+        TF_ENV: ${{ inputs.environment }}
+      run: |
+        case "$TF_ENV" in dev|prod) ;; *) echo "::error::environment inválido: $TF_ENV"; exit 1 ;; esac
+        terraform init -input=false \
+          -backend-config="${TF_ENV}.s3.tfbackend" \
+          -backend-config="bucket=${TF_STATE_BUCKET}"

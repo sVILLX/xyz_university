@@ -70,6 +70,7 @@ flowchart LR
 | 🟪 `db-sg` | 3306 | TCP | `poc-sg` | ⏳ **Temporal**, solo durante la migración de datos |
 | 🟧 `endpoint-sg` | 443 | TCP | `app-sg` | Llamadas a Secrets Manager por la red privada |
 | ⬜ `poc-sg` | puerto de la app¹ | TCP | `0.0.0.0/0` | Prueba de la Fase 2 por IP pública |
+| 🟥 `load-tester-sg` | 22 | TCP | `load_tester_ssh_cidrs` (opcional, nunca `0.0.0.0/0`) | Repetir la prueba de carga por SSH con `vockey` |
 | ⬜ `poc-sg` | 22 | TCP | `poc_ssh_cidrs` (opcional, nunca `0.0.0.0/0`) | SSH con `vockey` para el `mysqldump` de la migración |
 
 <sub>¹ `app_port` (por defecto `80`). Debe ser **el mismo valor** que recibe `compute`: lo usan el Target Group, el `user_data` y estas reglas.</sub>
@@ -82,6 +83,7 @@ flowchart LR
 | 🟩 `app-sg` | `0.0.0.0/0` en 80 y 443 | `apt` (80), npm, zip del código y Secrets Manager (443) durante el `user_data`, por el NAT. Con endpoint, el 443 llega a `endpoint-sg` por esta misma regla |
 | 🟩 `app-sg` | `db-sg` en 3306 | Consultas a RDS |
 | ⬜ `poc-sg` | `0.0.0.0/0` en 80 y 443 | Instalar Node.js, MySQL y el código (sale directo por el IGW) |
+| 🟥 `load-tester-sg` | `0.0.0.0/0` en 80 y 443 | `apt` y las peticiones al DNS público del ALB (80), npm para `loadtest` (443) |
 | ⬜ `poc-sg` | `db-sg` en 3306 | ⏳ **Temporal**, carga del dump en RDS |
 | 🟪 `db-sg` | — | La base no inicia conexiones |
 | 🟧 `endpoint-sg` | — | Solo responde |
@@ -117,7 +119,7 @@ sequenceDiagram
 
 | Recurso | Cantidad | Detalle |
 |---|:--:|---|
-| `aws_security_group` | 5 | `alb-sg`, `app-sg`, `db-sg`, `endpoint-sg`, `poc-sg` |
+| `aws_security_group` | 4 – 6 | `alb-sg`, `app-sg`, `db-sg`, `endpoint-sg` + `poc-sg` (`enable_poc`) y `load-tester-sg` (`enable_load_tester`) |
 | `aws_vpc_security_group_ingress_rule` | 5 – 7+ | Una regla por fila de la matriz (las de la POC solo con `enable_poc`) |
 | `aws_vpc_security_group_egress_rule` | 4 – 7 | Solo donde hace falta salida |
 | `data.aws_iam_instance_profile` | 1 | `LabInstanceProfile` (solo lectura) |
@@ -139,6 +141,8 @@ sequenceDiagram
 | `app_port` | `number` | Puerto en el que escucha el App Server |
 | `db_port` | `number` | Puerto de MySQL (por defecto `3306`) |
 | `enable_poc` | `bool` | Crea o no `poc-sg` y la regla temporal hacia `db-sg`. **Mismo valor** que en `compute` |
+| `enable_load_tester` | `bool` | Crea o no `load-tester-sg`. **Mismo valor** que en `compute` |
+| `load_tester_ssh_cidrs` | `list(string)` | CIDRs con SSH al generador de carga (por defecto `[]`) |
 | `poc_ssh_cidrs` | `list(string)` | CIDRs con SSH a la POC (por defecto `[]`, sin SSH) |
 | `instance_profile_name` | `string` | Por defecto `LabInstanceProfile` |
 | `lab_role_name` | `string` | Por defecto `LabRole`; el plan falla si el perfil trae otro rol |
@@ -152,6 +156,7 @@ sequenceDiagram
 | `db_sg_id` | database (RDS) |
 | `endpoint_sg_id` | networking (VPC Endpoint) |
 | `poc_sg_id` | compute (EC2 POC) |
+| `load_tester_sg_id` | compute (generador de carga); `null` sin `enable_load_tester` |
 | `instance_profile_name` | compute (Launch Template, POC) |
 | `instance_profile_arn` · `lab_role_arn` | Diagnóstico |
 

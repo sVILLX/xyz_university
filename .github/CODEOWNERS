@@ -1,0 +1,30 @@
+# Revisor automático según la carpeta que se modifica (la última regla que
+# coincide gana). Los archivos compartidos los puede aprobar cualquiera de los
+# tres; GitHub no deja que el autor apruebe su propio PR.
+
+# Por defecto
+*                         @sVILLX
+
+# 🌐 Networking · 🛡 Security · 🔄 CI/CD · bootstrap — Santiago
+/terraform/networking/    @sVILLX
+/terraform/security/      @sVILLX
+/terraform/bootstrap/     @sVILLX
+/.github/                 @sVILLX
+/scripts/                 @sVILLX
+/.tflint.hcl              @sVILLX
+/.checkov.yaml            @sVILLX
+
+# 🖥 Compute — Erick
+/terraform/compute/       @contrererick-ids
+
+# 🗄 Database — Omar
+/terraform/database/      @OmarPCode
+
+# 🤝 Compartido — los tres
+/terraform/*.tf           @sVILLX @contrererick-ids @OmarPCode
+/terraform/*.tfvars       @sVILLX @contrererick-ids @OmarPCode
+/terraform/*.tfbackend    @sVILLX @contrererick-ids @OmarPCode
+/terraform/.terraform.lock.hcl @sVILLX @contrererick-ids @OmarPCode
+/terraform/tests/         @sVILLX @contrererick-ids @OmarPCode
+/docs/                    @sVILLX @contrererick-ids @OmarPCode
+/README.md                @sVILLX @contrererick-ids @OmarPCode

@@ -1,0 +1,87 @@
+# =============================================================================
+# Destroy manual de un ambiente (Actions → Destroy → Run workflow).
+#   - Pide escribir el nombre del ambiente para confirmar.
+#   - Córrelo desde la rama del ambiente (dev para dev, main para prod): los
+#     environments de GitHub solo aceptan esas ramas.
+#   - prod además espera la aprobación manual del environment.
+#   - El bucket del estado NO se borra (lo maneja bootstrap/).
+#
+# ⚠️ prod tiene db_deletion_protection = true: antes de destruirlo hay que
+# desplegar prod con db_deletion_protection = false (y aceptar que se toma el
+# snapshot final de RDS).
+# =============================================================================
+name: Destroy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Ambiente a destruir
+        type: choice
+        options: [dev, prod]
+        default: dev
+      confirm:
+        description: Escribe el nombre del ambiente para confirmar
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: "1.14.7"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_ENV: ${{ inputs.environment }}
+
+jobs:
+  confirm:
+    name: Confirma el ambiente
+    runs-on: ubuntu-latest
+    steps:
+      - name: El texto debe coincidir con el ambiente
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "$TF_ENV" ]; then
+            echo "::error title=Confirmación inválida::Escribiste '$CONFIRM' pero elegiste '$TF_ENV'. No se destruye nada."
+            exit 1
+          fi
+          expected=$([ "$TF_ENV" = "prod" ] && echo main || echo dev)
+          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
+            echo "::error title=Rama incorrecta::Para destruir '$TF_ENV' corre el workflow desde la rama '$expected' (lo exige el environment)."
+            exit 1
+          fi
+
+  destroy:
+    name: destroy (${{ inputs.environment }})
+    needs: confirm
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: terraform-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: terraform init
+        uses: ./.github/actions/terraform-init
+        with:
+          environment: ${{ env.TF_ENV }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          terraform-version: ${{ env.TF_VERSION }}
+
+      - name: terraform destroy
+        working-directory: terraform
+        run: terraform destroy -no-color -lock-timeout=10m -auto-approve -var-file="${TF_ENV}.tfvars"
+
+      - name: Resumen
+        run: |
+          {
+            echo "### 🧹 ${TF_ENV} destruido"
+            echo ""
+            echo "El estado sigue en el bucket (vacío de recursos). El siguiente push a la rama del ambiente lo vuelve a crear."
+          } >> "$GITHUB_STEP_SUMMARY"

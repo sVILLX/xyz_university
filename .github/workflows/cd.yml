@@ -1,0 +1,95 @@
+# =============================================================================
+# CD: push a dev → despliega dev · push a main → despliega prod.
+#   prod espera la aprobación manual del environment "prod" en GitHub.
+#   Después del apply corre scripts/smoke-test.sh contra el ALB.
+# También se puede relanzar a mano (Run workflow) desde dev o main, por
+# ejemplo después de renovar las credenciales del lab.
+# =============================================================================
+name: CD
+
+on:
+  push:
+    branches: [dev, main]
+    paths:
+      - "terraform/**"
+      - "!terraform/bootstrap/**"
+      - "!terraform/**/README.md"
+      - "!terraform/**/tests/**"
+      - "scripts/smoke-test.sh"
+      - ".github/workflows/cd.yml"
+      - ".github/actions/terraform-init/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TF_VERSION: "1.14.7"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_ENV: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
+
+jobs:
+  deploy:
+    name: apply (${{ github.ref_name == 'main' && 'prod' || 'dev' }})
+    if: github.ref_name == 'dev' || github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: ${{ github.ref_name == 'main' && 'prod' || 'dev' }}
+      url: ${{ steps.outputs.outputs.alb_url }}
+    # Un solo apply/destroy por ambiente a la vez; nunca se cancela uno en curso.
+    concurrency:
+      group: terraform-${{ github.ref_name == 'main' && 'prod' || 'dev' }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: terraform init
+        uses: ./.github/actions/terraform-init
+        with:
+          environment: ${{ env.TF_ENV }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          terraform-version: ${{ env.TF_VERSION }}
+
+      # La app solo lee el secreto "Mydbsecret" (fijo en su código) y dev y prod
+      # comparten la cuenta del lab: los dos ambientes NO pueden existir a la vez.
+      - name: Verifica que Mydbsecret no sea de otro ambiente
+        run: |
+          owner=$(aws secretsmanager describe-secret --secret-id Mydbsecret \
+            --query "Tags[?Key=='Environment']|[0].Value" --output text 2>/dev/null) || owner="(no existe)"
+          echo "Mydbsecret: $owner"
+          if [ "$owner" != "(no existe)" ] && [ "$owner" != "$TF_ENV" ]; then
+            echo "::error title=Mydbsecret ocupado::Ya existe Mydbsecret del ambiente '$owner'. dev y prod no pueden convivir en la misma cuenta: destruye '$owner' con destroy.yml (o borra el secreto si lo creaste a mano) y vuelve a correr este workflow."
+            exit 1
+          fi
+
+      - name: terraform plan
+        working-directory: terraform
+        run: terraform plan -no-color -lock-timeout=10m -var-file="${TF_ENV}.tfvars" -out=tfplan
+
+      - name: terraform apply
+        working-directory: terraform
+        run: terraform apply -no-color -lock-timeout=10m -auto-approve tfplan
+
+      - name: Outputs
+        id: outputs
+        working-directory: terraform
+        run: |
+          echo "alb_url=$(terraform output -raw alb_url)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### 🚀 ${TF_ENV} desplegado"
+            echo ""
+            echo "| Output | Valor |"
+            echo "|---|---|"
+            for o in alb_url asg_name secret_name poc_public_ip load_tester_public_ip; do
+              echo "| \`$o\` | \`$(terraform output -raw "$o" 2>/dev/null || echo null)\` |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test
+        env:
+          ALB_URL: ${{ steps.outputs.outputs.alb_url }}
+        run: ./scripts/smoke-test.sh "$ALB_URL"

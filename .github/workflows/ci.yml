@@ -1,0 +1,165 @@
+# =============================================================================
+# CI: corre en cada Pull Request hacia dev o main.
+#   1. validate (sin credenciales): fmt, validate, terraform test, tflint, checkov
+#   2. plan (con credenciales): plan del ambiente destino (dev ← PR a dev,
+#      prod ← PR a main) publicado como comentario en el PR
+# Si algo falla, el PR no se puede mergear (ver protecciones de rama).
+# =============================================================================
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  TF_VERSION: "1.14.7"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  validate:
+    name: fmt · validate · test · tflint · checkov
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff terraform
+
+      # Cada módulo se valida y se prueba solo (mock provider, sin AWS).
+      - name: Módulos · validate y test
+        working-directory: terraform
+        run: |
+          set -euo pipefail
+          for m in networking security compute database; do
+            echo "::group::$m"
+            terraform -chdir="$m" init -backend=false
+            terraform -chdir="$m" validate
+            terraform -chdir="$m" test
+            echo "::endgroup::"
+          done
+
+      - name: Bootstrap · validate
+        working-directory: terraform/bootstrap
+        run: |
+          terraform init -backend=false
+          terraform validate
+
+      # La raíz conecta los 4 módulos; se prueba con los valores reales de cada ambiente.
+      - name: Raíz · validate y test con dev.tfvars y prod.tfvars
+        working-directory: terraform
+        run: |
+          set -euo pipefail
+          terraform init -backend=false
+          terraform validate
+          terraform test -var-file=dev.tfvars
+          terraform test -var-file=prod.tfvars
+
+      - uses: terraform-linters/setup-tflint@v6
+        with:
+          tflint_version: latest
+
+      - name: tflint
+        working-directory: terraform
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # descarga del plugin de AWS sin límite de API
+        run: |
+          tflint --init --config "$GITHUB_WORKSPACE/.tflint.hcl"
+          tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl" --format compact
+
+      - name: checkov
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          config_file: .checkov.yaml
+
+  plan:
+    name: plan (${{ github.base_ref == 'main' && 'prod' || 'dev' }})
+    needs: validate
+    runs-on: ubuntu-latest
+    # Los PR desde forks no reciben secrets: se omite el plan.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      TF_ENV: ${{ github.base_ref == 'main' && 'prod' || 'dev' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: terraform init
+        uses: ./.github/actions/terraform-init
+        with:
+          environment: ${{ env.TF_ENV }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          terraform-version: ${{ env.TF_VERSION }}
+
+      - name: terraform plan
+        id: plan
+        working-directory: terraform
+        run: |
+          set -o pipefail
+          # -lock=false: este plan solo se muestra, nunca se aplica (cd.yml genera
+          # el suyo con lock). Así no espera ni bloquea un apply en curso.
+          terraform plan -no-color -lock=false -var-file="${TF_ENV}.tfvars" -out=tfplan 2>&1 | tee plan.txt
+          terraform show -no-color tfplan > plan-show.txt
+          # Alerta si el plan reemplaza o destruye RDS (borra los datos).
+          if grep -qE '# module\.database\.aws_db_instance\.main (must be replaced|will be destroyed)' plan-show.txt; then
+            echo "rds_warning=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Comenta el plan en el PR
+        if: always() && steps.plan.outcome != 'skipped'
+        uses: actions/github-script@v9
+        env:
+          PLAN_OUTCOME: ${{ steps.plan.outcome }}
+          RDS_WARNING: ${{ steps.plan.outputs.rds_warning }}
+        with:
+          script: |
+            const fs = require('fs');
+            const env = process.env.TF_ENV;
+            const marker = `<!-- terraform-plan-${env} -->`;
+            let plan = fs.existsSync('terraform/plan.txt') ? fs.readFileSync('terraform/plan.txt', 'utf8') : 'No se generó el plan.';
+            const summary = (plan.match(/^(Plan:.*|No changes\..*)$/m) || ['(sin resumen)'])[0];
+            const max = 60000;
+            if (plan.length > max) plan = '…(recortado, ver el log del job)…\n' + plan.slice(-max);
+            const ok = process.env.PLAN_OUTCOME === 'success';
+            const warning = process.env.RDS_WARNING === 'true'
+              ? '\n> [!CAUTION]\n> **El plan reemplaza o destruye RDS** (`module.database.aws_db_instance.main`). Se perderían los datos.\n'
+              : '';
+            const body = [
+              marker,
+              `### ${ok ? '✅' : '❌'} terraform plan · \`${env}\``,
+              `**${summary}**`,
+              warning,
+              '<details><summary>Ver el plan completo</summary>',
+              '',
+              '```hcl',
+              plan,
+              '```',
+              '</details>',
+              '',
+              `<sub>Commit ${context.payload.pull_request.head.sha.slice(0, 7)} · [log del job](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})</sub>`,
+            ].join('\n');
+            const { data: comments } = await github.rest.issues.listComments({
+              ...context.repo, issue_number: context.issue.number, per_page: 100,
+            });
+            const previous = comments.find(c => c.user.type === 'Bot' && c.body.includes(marker));
+            if (previous) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: previous.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
+            }

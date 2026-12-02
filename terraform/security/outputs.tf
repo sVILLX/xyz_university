@@ -27,6 +27,11 @@ output "poc_sg_id" {
   value       = one(aws_security_group.poc[*].id)
 }
 
+output "load_tester_sg_id" {
+  description = "load-tester-sg. Lo consume compute (generador de carga). null si enable_load_tester = false."
+  value       = one(aws_security_group.load_tester[*].id)
+}
+
 # =============================================================================
 # Identidad
 # =============================================================================
